@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -45,6 +46,8 @@ app = Flask(__name__)
 _active_lock = threading.Lock()
 _active_id: str | None = None
 _active_jobs: int | None = None
+# 记录当前运行中构建的顶层 make 进程，供“取消”路由发 SIGTERM。
+_active_proc: subprocess.Popen | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -111,8 +114,116 @@ def ensure_sample_sources() -> None:
 # --------------------------------------------------------------------------- #
 # 构建执行
 # --------------------------------------------------------------------------- #
+def _descendants(pid: int) -> list[int]:
+    """返回 pid 的全部后代（读 /proc；容器内也可用）。"""
+    children: dict[int, list[int]] = {}
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return []
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/stat", "r", encoding="ascii", errors="ignore") as fh:
+                data = fh.read()
+        except OSError:
+            continue
+        rp = data.rfind(")")
+        if rp < 0:
+            continue
+        rest = data[rp + 2:].split()
+        if len(rest) < 2:
+            continue
+        try:
+            ppid = int(rest[1])
+        except ValueError:
+            continue
+        children.setdefault(ppid, []).append(int(entry))
+    out: list[int] = []
+    stack = [pid]
+    while stack:
+        cur = stack.pop()
+        for child in children.get(cur, []):
+            out.append(child)
+            stack.append(child)
+    return out
+
+
+def _cmdline(pid: int) -> str:
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+            return fh.read().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+    except OSError:
+        return ""
+
+
+def _is_batchcc_process(cmd: str) -> bool:
+    """只认真正的 batchcc Python 进程，排除 ``sh -c 'python3 ... batchcc.py'``
+    这层包装：给包装进程发信号会让 make 看到配方“被信号杀死”，而不是让
+    助手自己优雅收尾。"""
+    first = cmd.split(" ", 1)[0]
+    base = os.path.basename(first)
+    return "batchcc.py" in cmd and base.startswith("python")
+
+
+def find_batchcc_pids(root_pid: int | None) -> list[int]:
+    """本次构建子树内所有正在运行的 batchcc 进程。"""
+    if root_pid is None:
+        return []
+    return [
+        pid for pid in _descendants(root_pid)
+        if _is_batchcc_process(_cmdline(pid))
+    ]
+
+
+def find_sample_gcc_pids() -> list[int]:
+    """全机扫描本样例 compiler 仍在跑、且非僵尸的 GCC 驱动进程。"""
+    survivors = []
+    marker = str(SAMPLE_DIR / "src")
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        cmd = _cmdline(int(entry))
+        if marker not in cmd or "gcc" not in cmd:
+            continue
+        try:
+            with open(f"/proc/{entry}/stat", "r", encoding="ascii", errors="ignore") as fh:
+                stat = fh.read()
+        except OSError:
+            continue
+        rp = stat.rfind(")")
+        state = stat[rp + 2:rp + 3] if rp >= 0 else ""
+        if state == "Z":
+            continue
+        survivors.append(int(entry))
+    return survivors
+
+
+def cancel_active_build(repeats: int = 3) -> dict:
+    """向运行中的批编译助手（batchcc）发 SIGTERM —— 网页“中断”按钮。
+
+    与题目要求的演示命令等价：``pkill -TERM -f 'tools/batchcc.py'``。
+    只打 batchcc，不直接打 make：make 会看到配方以信号退出而收尾；batchcc
+    停止派发、终止并回收自己启动的 GCC、归还全部令牌后以 143 退出。
+    """
+    with _active_lock:
+        run_id = _active_id
+        proc = _active_proc
+    targets = find_batchcc_pids(proc.pid if proc is not None else None)
+    for _ in range(max(1, repeats)):
+        for pid in targets:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        if repeats > 1:
+            time.sleep(0.05)
+    return {"run_id": run_id, "signalled": targets}
+
+
 def run_build(run_id: str, jobs: int, fail: bool) -> None:
-    global _active_id, _active_jobs
+    global _active_id, _active_jobs, _active_proc
     rdir = RUNS_DIR / run_id
     log_path = rdir / "build.log"
     event_log = rdir / "events.jsonl"
@@ -151,6 +262,8 @@ def run_build(run_id: str, jobs: int, fail: bool) -> None:
             # 先启动 make，再以它的 pid 为根采样“本次构建子树”内的 GCC，
             # 避免把共享宿主机上无关的 gcc 误计进来。
             proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, env=env)
+            with _active_lock:
+                _active_proc = proc
             sampler = GccSampler(interval=0.02, root_pid=proc.pid)
             sampler.start()
             rc = proc.wait()
@@ -163,11 +276,31 @@ def run_build(run_id: str, jobs: int, fail: bool) -> None:
         borrow_ok = all(
             s.get("borrowed_tokens") == s.get("returned_tokens") for s in summaries
         )
+        outstanding = sum(int(s.get("outstanding_tokens", 0)) for s in summaries)
         failure_seen = "DRILL FAILURE" in text
         so_exists = (SAMPLE_DIR / "build" / "collector-plugin.so").is_file()
         cap_violated = sampler.peak > jobs
+        cancelled = bool(summaries) and all(s.get("cancelled") for s in summaries)
+        # 取消后不应再有本样例的 GCC 存活（独立旁证）。
+        leftover_gcc = find_sample_gcc_pids() if cancelled else []
 
-        if fail:
+        if cancelled:
+            # 收到中断：make 通常以非 0 收尾；只要令牌账平、无残留 GCC、
+            # 无 INTERNAL 错误，就判定为“已按中断收尾”。
+            if rc != 0 and borrow_ok and outstanding == 0 and not token_errors \
+                    and not cap_violated and not leftover_gcc:
+                verdict = "cancelled_ok"
+            elif cap_violated:
+                verdict = "cap_violation"
+            elif token_errors:
+                verdict = "token_error"
+            elif not borrow_ok or outstanding:
+                verdict = "cancel_token_leak"
+            elif leftover_gcc:
+                verdict = "cancel_leftover_gcc"
+            else:
+                verdict = "unexpected_failure"
+        elif fail:
             if rc != 0 and failure_seen and not token_errors and not cap_violated:
                 verdict = "injected_failure_ok"
             elif cap_violated:
@@ -199,6 +332,9 @@ def run_build(run_id: str, jobs: int, fail: bool) -> None:
                 "token_sanity_ok": not token_errors,
                 "token_errors": token_errors,
                 "borrow_return_ok": borrow_ok,
+                "outstanding_tokens": outstanding,
+                "cancelled": cancelled,
+                "leftover_gcc": leftover_gcc,
                 "failure_seen": failure_seen,
                 "so_exists": so_exists,
                 "summaries": summaries,
@@ -220,6 +356,7 @@ def run_build(run_id: str, jobs: int, fail: bool) -> None:
         with _active_lock:
             _active_id = None
             _active_jobs = None
+            _active_proc = None
 
 
 # --------------------------------------------------------------------------- #
@@ -300,6 +437,35 @@ def run_log(run_id: str):
 @app.route("/api/runs")
 def api_runs():
     return jsonify(list_runs())
+
+
+@app.route("/runs/<run_id>/cancel", methods=["POST"])
+def cancel_run(run_id: str):
+    """向该次运行中正在跑的批编译助手发 SIGTERM（网页“中断”按钮）。"""
+    meta = load_meta(run_id)
+    if meta is None:
+        abort(404)
+    with _active_lock:
+        is_active = _active_id == run_id
+    if not is_active:
+        return jsonify({"error": "not running", "run_id": run_id}), 409
+    result = cancel_active_build()
+    result["ok"] = bool(result["signalled"])
+    if not result["ok"]:
+        result["hint"] = "未找到运行中的 batchcc（可能刚开始或已结束）"
+    return jsonify(result)
+
+
+@app.route("/api/cancel", methods=["POST"])
+def api_cancel():
+    """演示用：中断当前活动构建。"""
+    with _active_lock:
+        run_id = _active_id
+    if run_id is None:
+        return jsonify({"error": "no active build"}), 409
+    result = cancel_active_build()
+    result["ok"] = bool(result["signalled"])
+    return jsonify(result)
 
 
 def _mark_interrupted_on_boot() -> None:

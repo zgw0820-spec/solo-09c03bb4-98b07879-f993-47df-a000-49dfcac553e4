@@ -35,6 +35,29 @@
 
 from __future__ import annotations
 
+# 进程一起手就接管 SIGINT/SIGTERM。Python 解释器启动 + 模块导入要几十毫秒，
+# 若这期间到达的 SIGTERM 仍按默认动作处理，进程会立刻死掉、连 summary 都
+# 来不及写（实测启动后 0–50ms 被取消会 rc=-15）。这里紧跟 ``import signal``
+# 就安装一个最早的守卫：仅累积信号，不抛异常；等 CancelGuard 装好后把已
+# 累积的信号转交过去，由正常取消流程决定退出码。
+import signal as _signal_early
+
+_EARLY_SIGNUMS: list[int] = []
+
+
+def _early_on_cancel(signum, _frame):  # noqa: ANN001
+    _EARLY_SIGNUMS.append(signum)
+
+
+_EARLY_HANDLERS: dict[int, object] = {}
+if __name__ == "__main__":
+    # 仅作为 CLI 进程运行时抢占早到信号；被 import 时不得改动宿主进程。
+    for _sig in (_signal_early.SIGINT, _signal_early.SIGTERM):
+        try:
+            _EARLY_HANDLERS[_sig] = _signal_early.signal(_sig, _early_on_cancel)
+        except (ValueError, OSError):
+            pass
+
 import argparse
 import errno
 import fcntl
@@ -161,16 +184,28 @@ class Jobserver:
         return token
 
     def release(self, token: bytes) -> bool:
-        """把借到的*同一个*令牌字节写回管道。返回是否成功。"""
+        """把借到的*同一个*令牌字节写回管道。返回是否成功。
+
+        写端与父 make 共享，正常情况下绝不会满（管道里最多就是 ``-j``
+        个字节）；但若短暂 ``EAGAIN``（容量异常 / 被设为非阻塞），我们
+        短暂重试而不是直接丢弃，避免“少还”触发 make 的 INTERNAL 校验。
+        ``EINTR``（取消信号打断 write）同样重试。
+        """
         if self.w < 0:
             return False
+        deadline = time.monotonic() + 2.0
         while True:
             try:
                 written = os.write(self.w, token)
                 return written == len(token)
             except InterruptedError:
                 continue
-            except OSError:
+            except OSError as exc:
+                if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    if time.monotonic() >= deadline:
+                        return False
+                    time.sleep(0.002)
+                    continue
                 return False
 
 
@@ -216,9 +251,154 @@ class Reporter:
                 pass
 
 
-class BuildInterrupted(Exception):
-    def __init__(self, signum: int):
-        self.signum = signum
+class _TokenLease:
+    """一次 jobserver 令牌借用的租约。
+
+    每个租约绑定“借到的原始字节”，并保证 ``release`` 最多成功执行一次：
+    即使取消清理、spawn 失败、重复信号等多条路径同时走到，也不会重复
+    写回（多还）或漏还（少还）。``pid`` 为 None 表示令牌已借到但还没有
+    对应 GCC 开工 —— 取消时这类“没用上的令牌”必须原样归还。
+    """
+
+    __slots__ = ("token", "pid", "released", "acquired_at")
+
+    def __init__(self, token: bytes):
+        self.token = token
+        self.pid: Optional[int] = None
+        self.released = False
+        self.acquired_at = time.monotonic()
+
+
+class _SignalState:
+    """取消信号共享状态。
+
+    信号处理器只调用 :meth:`note` 记录信号，**绝不**抛异常：
+    * 处理函数运行在任意字节码边界，抛异常会把 ``Popen`` / ``waitpid`` /
+      令牌归还等关键区打断，正是“提前退出、GCC 还在跑”的根因；
+    * 清理期间再次收到 SIGTERM 也只记录，清理流程会完整走完。
+    """
+
+    def __init__(self) -> None:
+        self.signum = 0
+        self.signals: list[int] = []
+        self.cleaning = False
+
+    def note(self, signum: int) -> None:
+        self.signals.append(signum)
+        if self.signum == 0:
+            self.signum = signum
+
+
+class CancelGuard:
+    """尽早安装的取消信号守卫：只置标志，不自唤醒管道之外做任何事。
+
+    ``main()`` 在解析参数前就 ``install()``，把“进程已启动、但还没开始
+    编译”的窗口也纳入取消语义：此时收到 SIGTERM 不再被默认动作直接杀死，
+    而是记录后由 ``compile_batch`` 收尾并以 ``128+signum`` 退出。
+
+    信号处理器**绝不**抛异常：它可能运行在 ``Popen`` / ``waitpid`` /
+    令牌写回等关键字节码之间，抛异常正是“提前退出、GCC 还在跑”的根因。
+    清理期间重复收到 SIGTERM 也只追加记录，清理流程会完整走完。
+    """
+
+    def __init__(self) -> None:
+        self.state = _SignalState()
+        self.wake_r = -1
+        self.wake_w = -1
+        self._old_handlers: dict[int, object] = {}
+        self._old_wakeup_fd = -1
+        self.installed = False
+        # 导入期最早期守卫已经收下的信号（若有）。
+        if _EARLY_SIGNUMS:
+            for signum in _EARLY_SIGNUMS:
+                self.state.note(signum)
+            _EARLY_SIGNUMS.clear()
+
+    def install(self) -> None:
+        if self.installed or not threading_current_is_main():
+            return
+        self.wake_r, self.wake_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            self._old_wakeup_fd = signal.set_wakeup_fd(self.wake_w)
+        except (ValueError, OSError):
+            self._old_wakeup_fd = -1
+
+        def _on_cancel(signum, _frame):  # noqa: ANN001
+            self.state.note(signum)
+
+        def _on_child(_signum, _frame):  # noqa: ANN001
+            # wakeup fd 已由解释器写入；这里无需做事。
+            return
+
+        for sig, handler in (
+            (signal.SIGINT, _on_cancel),
+            (signal.SIGTERM, _on_cancel),
+            (signal.SIGCHLD, _on_child),
+        ):
+            try:
+                self._old_handlers[sig] = signal.signal(sig, handler)
+            except (ValueError, OSError):
+                pass
+        self.installed = True
+
+    def drain(self) -> None:
+        if self.wake_r < 0:
+            return
+        while True:
+            try:
+                if not os.read(self.wake_r, 4096):
+                    return
+            except (BlockingIOError, InterruptedError):
+                return
+            except OSError:
+                return
+
+    def wait(self, timeout: float) -> None:
+        if self.wake_r < 0:
+            time.sleep(timeout)
+            return
+        try:
+            select.select([self.wake_r], [], [], timeout)
+        except InterruptedError:
+            pass
+        except (OSError, ValueError):
+            time.sleep(min(timeout, 0.05))
+        self.drain()
+
+    def restore(self) -> None:
+        if not self.installed:
+            return
+        # 被取消时先屏蔽 SIGINT/SIGTERM 再恢复默认处置：清理完成到进程
+        # 退出之间若再来一个 SIGTERM，默认动作会改成“被信号杀死”，
+        # 覆盖我们想要的确定 128+signum 退出码。屏蔽后信号保持 pending，
+        # 进程退出时丢弃。
+        if self.state.signum:
+            try:
+                signal.pthread_sigmask(
+                    signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM}
+                )
+            except (AttributeError, ValueError, OSError):
+                pass
+        for sig, old in self._old_handlers.items():
+            # 若旧处理器是导入期守卫，恢复成它之前真正的原始处置（通常是
+            # SIG_DFL），而不是那个只会静默累积信号的守卫。
+            if old is _early_on_cancel:
+                old = _EARLY_HANDLERS.get(sig, signal.SIG_DFL)
+            try:
+                signal.signal(sig, old)  # type: ignore[arg-type]
+            except (ValueError, OSError):
+                pass
+        try:
+            signal.set_wakeup_fd(self._old_wakeup_fd)
+        except (ValueError, OSError):
+            pass
+        for fd in (self.wake_r, self.wake_w):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        self.wake_r = self.wake_w = -1
+        self.installed = False
 
 
 def compile_batch(
@@ -231,10 +411,21 @@ def compile_batch(
     js: Optional[Jobserver] = None,
     jobserver_warning: Optional[str] = None,
     max_parallel: int = 0,
+    guard: Optional[CancelGuard] = None,
 ) -> int:
     """编译一批源文件。返回进程退出码（0 成功，非 0 有编译失败）。
 
     并发模型：1 个始终保留的隐式槽 + 每个借来的管道令牌 1 个槽。
+
+    取消契约（SIGINT/SIGTERM）：
+
+    * 立即停止派发新任务；
+    * 已借到但尚未开工的令牌**原样归还**；
+    * 终止并 ``waitpid`` 回收所有已启动的 GCC（先 SIGTERM 进程组，
+      宽限期后 SIGKILL），每个用掉的令牌在对应进程回收后才原样归还；
+    * 每个借来的令牌字节恰好归还一次；
+    * 清理期间重复收到信号不打断清理；
+    * 清理完成后以 ``128 + signum`` 退出；正常构建 / 编译失败路径不变。
     """
     rep = Reporter(group, event_log)
     out = Path(output_dir)
@@ -266,37 +457,81 @@ def compile_batch(
 
     total = len(sources)
     pos = 0
-    # pid -> dict(proc, src, obj, token(bytes|None), start, pgid)
+    # pid -> dict(proc, src, obj, lease(_TokenLease|None), start)
     running: dict[int, dict] = {}
     implicit_busy = False
     peak = 0
     started = 0
     succeeded = 0
     failed = 0
-    borrowed = 0          # 借令牌启动的 GCC 数
-    returned = 0          # 已原样归还的令牌数
+    borrowed = 0          # 成功从管道读到的令牌数（租约数）
+    returned = 0          # 已原样写回管道的令牌数
+    used_tokens = 0       # 确实用于启动过 GCC 的令牌数
+    unused_tokens = 0     # 借到但未开工就已归还的令牌数
+    terminated = 0        # 因取消被终止的 GCC 数（不算“编译失败”）
     failure_messages: list[str] = []
     cancel_signum = 0
+    guard = guard or CancelGuard()
+    guard.install()
+    sig_state = guard.state
+    leases: set[_TokenLease] = set()   # 尚未归还的租约（含已开工 / 未开工）
 
-    def _raise_on_signal(signum, _frame):  # noqa: ANN001
-        raise BuildInterrupted(signum)
+    def _restore_signals() -> None:
+        guard.restore()
 
-    # 仅在主线程安装；被测试以库形式调用且非主线程时跳过。
-    old_handlers = {}
-    if threading_current_is_main():
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            try:
-                old_handlers[sig] = signal.signal(sig, _raise_on_signal)
-            except (ValueError, OSError):
-                pass
+    def _wait_wake(timeout: float) -> None:
+        guard.wait(timeout)
 
-    def spawn_one(src: str | Path, token: Optional[bytes]) -> bool:
-        nonlocal implicit_busy, started, borrowed
+    # ---- 令牌租约：借到即记账，归还严格一次 ----
+    def acquire_lease() -> Optional[_TokenLease]:
+        nonlocal borrowed
+        if js is None:
+            return None
+        token = js.try_acquire()
+        if token is None:
+            return None
+        lease = _TokenLease(token)
+        leases.add(lease)
+        borrowed += 1
+        rep.event(
+            "borrow",
+            token=token.decode("latin-1"),
+            token_hex=token.hex(),
+            outstanding=len(leases),
+        )
+        return lease
+
+    def release_lease(lease: _TokenLease, reason: str) -> bool:
+        """按原字节归还一次。重复调用直接返回 False，不产生第二次写入。"""
+        nonlocal returned, unused_tokens
+        if lease.released:
+            return False
+        lease.released = True
+        leases.discard(lease)
+        ok = js.release(lease.token) if js is not None else False
+        if ok:
+            returned += 1
+        if lease.pid is None:
+            unused_tokens += 1
+        rep.event(
+            "return",
+            token=lease.token.decode("latin-1"),
+            token_hex=lease.token.hex(),
+            ok=ok,
+            pid=lease.pid,
+            used=lease.pid is not None,
+            reason=reason,
+            outstanding=len(leases),
+        )
+        return ok
+
+    # ---- 启动 / 回收 ----
+    def spawn_one(src: str | Path, lease: Optional[_TokenLease]) -> bool:
+        nonlocal implicit_busy, started, used_tokens, failed
         obj = out / (Path(src).stem + ".o")
         argv = cc_argv + flag_argv + ["-c", str(src), "-o", str(obj)]
-        slot = "implicit" if token is None else "token"
-        token_hex = token.hex() if token is not None else None
-        token_char = token.decode("latin-1") if token is not None else None
+        slot = "implicit" if lease is None else "token"
+        token = lease.token if lease is not None else None
         try:
             proc = subprocess.Popen(  # noqa: S603 - 参数为列表，无 shell 注入
                 argv,
@@ -304,57 +539,62 @@ def compile_batch(
                 stdout=None,
                 stderr=None,
                 close_fds=True,          # GCC 不继承 jobserver 管道 fd
-                start_new_session=True,  # 便于收到取消信号时整组清理 cc1 等子进程
+                start_new_session=True,  # 取消时可整组终止 cc1/as 等子进程
             )
         except OSError as exc:
             rep.log(f"无法启动编译器 {argv[0]!r}: {exc}")
             failure_messages.append(f"spawn failed: {exc}")
-            failed_add()
-            # 启动失败：若令牌已借到手，立刻归还（没有 GCC 在跑，槽没被占用）。
-            if token is not None and js is not None:
-                js.release(token)
+            # 启动失败：令牌没有对应进程，立刻原样归还（只还一次）。
+            if lease is not None:
+                ok = release_lease(lease, "spawn-failed")
+                rep.log(
+                    f"RETURN spawn-failed 原字节归还令牌 {token.decode('latin-1')!r}"
+                    + ("" if ok else "（写入失败！）")
+                )
+            failed += 1
             return False
 
-        if token is None:
+        if lease is None:
             implicit_busy = True
         else:
-            borrowed += 1
+            lease.pid = proc.pid
+            used_tokens += 1
         started += 1
         running[proc.pid] = {
             "proc": proc,
             "src": str(src),
             "obj": str(obj),
-            "token": token,
+            "lease": lease,
             "start": time.monotonic(),
+            "cancelled": False,
         }
-        rep.log(
-            f"START pid={proc.pid} {Path(src).name} slot={slot}"
-            + (f" token={token_char!r}(hex {token_hex})" if token is not None else "（make 已分配的隐式名额）")
-            + f" running={len(running)}"
-        )
-        rep.event(
-            "start",
-            pid=proc.pid,
-            src=str(src),
-            name=Path(src).name,
-            slot=slot,
-            token=token_char,
-            token_hex=token_hex,
-            running=len(running),
-        )
+        _log_start(proc.pid, src, slot, lease, len(running))
         return True
 
-    def failed_add() -> None:
-        nonlocal failed
-        failed += 1
+    def _log_start(pid: int, src: str | Path, slot: str, lease, run_count: int) -> None:
+        if lease is None:
+            rep.log(f"START pid={pid} {Path(src).name} slot={slot}（make 已分配的隐式名额） running={run_count}")
+            rep.event("start", pid=pid, src=str(src), name=Path(src).name,
+                      slot=slot, running=run_count)
+        else:
+            token_char = lease.token.decode("latin-1")
+            rep.log(
+                f"START pid={pid} {Path(src).name} slot={slot}"
+                f" token={token_char!r}(hex {lease.token.hex()}) running={run_count}"
+            )
+            rep.event("start", pid=pid, src=str(src), name=Path(src).name,
+                      slot=slot, token=token_char, token_hex=lease.token.hex(),
+                      running=run_count)
 
-    def reap_one(pid: int, status: int) -> None:
-        nonlocal implicit_busy, succeeded, failed, returned
+    def reap_one(pid: int, status: Optional[int]) -> None:
+        nonlocal implicit_busy, succeeded, failed, terminated
         handle = running.pop(pid, None)
         if handle is None:
             return
         proc = handle["proc"]
-        if os.WIFEXITED(status):
+        if status is None:
+            rc = -1
+        elif os.WIFEXITED(status):
             rc = os.WEXITSTATUS(status)
         elif os.WIFSIGNALED(status):
             rc = 128 + os.WTERMSIG(status)
@@ -366,29 +606,22 @@ def compile_batch(
             pass
 
         elapsed_ms = int((time.monotonic() - handle["start"]) * 1000)
-        token: Optional[bytes] = handle["token"]
+        lease: Optional[_TokenLease] = handle["lease"]
+        cancelled_kill = handle.get("cancelled", False) and rc != 0
 
         # —— 核心契约：GCC 退出并回收后，才原样归还它对应的令牌 ——
-        if token is not None:
-            ok = js.release(token) if js is not None else False
-            if ok:
-                returned += 1
-            token_char = token.decode("latin-1")
+        if lease is not None:
+            ok = release_lease(lease, "gcc-reaped")
+            token_char = lease.token.decode("latin-1")
             rep.log(
                 f"FINISH pid={pid} {Path(handle['src']).name} rc={rc} {elapsed_ms}ms"
                 f" -> 原样归还令牌 {token_char!r}" + ("" if ok else "（写入失败！）")
             )
             rep.event(
-                "finish",
-                pid=pid,
-                src=handle["src"],
-                name=Path(handle["src"]).name,
-                rc=rc,
-                ms=elapsed_ms,
-                slot="token",
-                token=token_char,
-                token_hex=token.hex(),
-                token_returned=ok,
+                "finish", pid=pid, src=handle["src"], name=Path(handle["src"]).name,
+                rc=rc, ms=elapsed_ms, slot="token", token=token_char,
+                token_hex=lease.token.hex(), token_returned=ok,
+                cancelled=bool(sig_state.cleaning),
             )
         else:
             implicit_busy = False
@@ -397,88 +630,184 @@ def compile_batch(
                 " -> 释放隐式名额（不向管道写令牌）"
             )
             rep.event(
-                "finish",
-                pid=pid,
-                src=handle["src"],
-                name=Path(handle["src"]).name,
-                rc=rc,
-                ms=elapsed_ms,
-                slot="implicit",
-                token_returned=False,
+                "finish", pid=pid, src=handle["src"], name=Path(handle["src"]).name,
+                rc=rc, ms=elapsed_ms, slot="implicit", token_returned=False,
+                cancelled=bool(sig_state.cleaning),
             )
 
-        if rc == 0:
+        if cancelled_kill:
+            # 取消清理期间被杀：已记录为“被终止”，不计入编译失败，也
+            # 不让“失败”污染正常构建语义。
+            terminated += 1
+            rep.log(
+                f"已按取消要求终止 pid={pid} {Path(handle['src']).name}"
+                f"（rc={rc}，对应的令牌已归还/隐式名额已释放）"
+            )
+        elif rc == 0:
             succeeded += 1
         else:
             failed += 1
             failure_messages.append(f"{handle['src']} exited {rc}")
             rep.log(f"编译失败（rc={rc}）：{handle['src']}；仍会回收在跑进程并还清全部令牌")
 
-    def drain_zombies() -> None:
-        while True:
+    def reap_ready() -> int:
+        """对每个在跑子进程做非阻塞 waitpid；返回本次回收到数量。"""
+        reaped = 0
+        for pid in list(running):
             try:
-                pid, status = os.waitpid(-1, os.WNOHANG)
+                wpid, status = os.waitpid(pid, os.WNOHANG)
+            except InterruptedError:
+                continue
             except ChildProcessError:
-                return
-            if pid == 0:
-                return
-            reap_one(pid, status)
-
-    def terminate_all() -> None:
-        """信号取消 / 意外错误时：杀掉整组 GCC 并确保回收、还令牌。"""
-        for pid, handle in list(running.items()):
-            try:
-                os.killpg(os.getpgid(pid), signal.SIGTERM)
-            except (ProcessLookupError, PermissionError, OSError):
-                try:
-                    handle["proc"].terminate()
-                except Exception:  # noqa: BLE001
-                    pass
-        deadline = time.monotonic() + 2.0
-        while running and time.monotonic() < deadline:
-            try:
-                pid, status = os.waitpid(-1, os.WNOHANG)
-            except ChildProcessError:
-                break
-            if pid:
+                # 已被别处回收（正常 CLI 不会发生）：按未知状态收尾并还令牌。
+                reap_one(pid, None)
+                reaped += 1
+                continue
+            if wpid == pid:
                 reap_one(pid, status)
-            else:
-                time.sleep(0.03)
-        for pid, handle in list(running.items()):
+                reaped += 1
+        return reaped
+
+    def _signal_group(pid: int, sig: int) -> None:
+        handle = running.get(pid)
+        if handle is not None:
+            handle["cancelled"] = True
+        try:
+            os.killpg(pid, sig)  # start_new_session=True => pgid == pid
+        except (ProcessLookupError, PermissionError):
+            pass
+        except OSError:
             try:
-                os.killpg(os.getpgid(pid), signal.SIGKILL)
-            except (ProcessLookupError, OSError):
+                os.kill(pid, sig)
+            except OSError:
                 pass
-        while running:
-            try:
-                pid, status = os.waitpid(-1, 0)
-            except ChildProcessError:
-                break
-            reap_one(pid, status)
+
+    def cleanup(cause: str) -> None:
+        """取消收尾：停派发 → 还空闲令牌 → 杀并回收全部 GCC → 还已用令牌。"""
+        sig_state.cleaning = True
+        rep.log(
+            f"取消清理开始（{cause}）：停止派发；在跑 GCC {len(running)} 个，"
+            f"未归还令牌 {len(leases)} 个"
+        )
+        rep.event(
+            "cleanup_start",
+            cause=cause,
+            signal=sig_state.signum,
+            running=len(running),
+            outstanding=len(leases),
+        )
+
+        # 1) 尚未开工的令牌立刻原样归还（借到但没来得及 spawn / spawn 失败）。
+        for lease in list(leases):
+            if lease.pid is None:
+                ok = release_lease(lease, "unused-on-cancel")
+                rep.log(
+                    f"RETURN unused 原字节归还未开工令牌 "
+                    f"{lease.token.decode('latin-1')!r}" + ("" if ok else "（写入失败！）")
+                )
+
+        # 2) 终止所有已启动 GCC 的整个进程组（含 cc1/as），然后回收。
+        for pid in list(running):
+            _signal_group(pid, signal.SIGTERM)
+
+        grace_deadline = time.monotonic() + 4.0
+        while running and time.monotonic() < grace_deadline:
+            _wait_wake(0.03)
+            reap_ready()
+
+        if running:
+            rep.log(f"宽限期结束仍有 {len(running)} 个 GCC：发送 SIGKILL")
+            for pid in list(running):
+                _signal_group(pid, signal.SIGKILL)
+            hard_deadline = time.monotonic() + 10.0
+            while running and time.monotonic() < hard_deadline:
+                _wait_wake(0.02)
+                reap_ready()
+                # 极少数情况下SIGKILL 与进程组创建存在时序差，补发一次。
+                for pid in list(running):
+                    _signal_group(pid, signal.SIGKILL)
+
+        # 3) 兜底：若仍有“已记录 pid 但已不在 running 表”的租约，其对应进程
+        #    在别处被回收 / 丢失（正常路径不会发生），绝不让令牌卡在账外——
+        #    原字节归还并记录。仍存活（在 running 里）的进程不在此列，它们的
+        #    令牌必须等真正回收后才归还。
+        for lease in list(leases):
+            if lease.pid is not None and lease.pid not in running:
+                ok = release_lease(lease, "orphaned-on-cleanup")
+                rep.log(
+                    f"RETURN orphaned pid={lease.pid} 原字节归还失去跟踪的令牌 "
+                    f"{lease.token.decode('latin-1')!r}" + ("" if ok else "（写入失败！）")
+                )
+
+        if running:
+            # 不再伪造归还：进程未回收就不算“用过的令牌已归还”，如实记录。
+            rep.log(
+                f"ERROR: 仍有 {len(running)} 个 GCC 未能回收，"
+                f"{len(leases)} 个令牌无法归还；请检查系统进程状态"
+            )
+            rep.event("cleanup_error", running=len(running), outstanding=len(leases))
+        else:
+            rep.log(
+                f"清理完成：全部 GCC 已回收，令牌已归还 {returned}/{borrowed}"
+                f"（其中未开工归还 {unused_tokens}）"
+            )
+        rep.event(
+            "cleanup_done",
+            running=len(running),
+            outstanding=len(leases),
+            borrowed=borrowed,
+            returned=returned,
+            unused=unused_tokens,
+        )
 
     exit_code = 0
     try:
-        while pos < total or running:
-            # ---- 尽量开满当前可用槽位 ----
-            while pos < total and failed == 0 and cancel_signum == 0:
+        while True:
+            # ---- 尽量开满当前可用槽位；一旦有取消信号立即停止派发 ----
+            while (
+                pos < total
+                and failed == 0
+                and sig_state.signum == 0
+                and cancel_signum == 0
+            ):
                 if max_parallel and len(running) >= max_parallel:
                     break
                 src = sources[pos]
-                token: Optional[bytes] = None
+                lease: Optional[_TokenLease] = None
                 if implicit_busy:
                     # 隐式槽正忙：想再并行，只能借管道里的空闲令牌。
                     if js is None:
                         break
-                    token = js.try_acquire()
-                    if token is None:
+                    lease = acquire_lease()
+                    if lease is None:
                         break  # 管道暂无空闲名额，等某个 GCC 退出后再说
-                # implicit 空闲 -> token 保持 None，使用 make 分配的隐式名额
+                    if sig_state.signum:
+                        # 借到令牌的同一瞬间收到取消：这块令牌还没开工，归还。
+                        ok = release_lease(lease, "cancelled-before-spawn")
+                        rep.log(
+                            "RETURN cancelled 原字节归还刚借到、尚未开工的令牌 "
+                            f"{lease.token.decode('latin-1')!r}"
+                            + ("" if ok else "（写入失败！）")
+                        )
+                        break
+                # implicit 空闲 -> lease 保持 None，使用 make 分配的隐式名额
                 pos += 1
-                if not spawn_one(src, token):
+                if not spawn_one(src, lease):
                     # spawn 失败会令 failed>0；对应令牌已在 spawn_one 内归还
                     break
 
             peak = max(peak, len(running))
+
+            if sig_state.signum and cancel_signum == 0:
+                cancel_signum = sig_state.signum
+                rec = sig_state.signals
+                rep.log(
+                    f"收到信号 {cancel_signum}（累计 {len(rec)} 个）：停止派发，"
+                    "终止并回收所有在跑 GCC，归还全部已借令牌"
+                )
+                rep.event("cancel", signal=cancel_signum, signals=list(rec),
+                          running=len(running), outstanding=len(leases))
+                break
 
             if not running:
                 if pos >= total:
@@ -488,32 +817,37 @@ def compile_batch(
                     break
                 continue
 
-            # ---- 阻塞等任意一个 GCC 退出（不占轮询 CPU）----
-            try:
-                pid, status = os.waitpid(-1, 0)
-            except InterruptedError:
-                continue
-            reap_one(pid, status)
-            drain_zombies()
+            # ---- 等 SIGCHLD / 取消信号（自唤醒管道），再回收 ----
+            if guard.installed:
+                _wait_wake(0.5)
+            else:
+                # 非主线程等场景无法装信号处理器：退化为短轮询，避免空等。
+                time.sleep(0.02)
+            reap_ready()
 
-    except BuildInterrupted as bi:
-        cancel_signum = bi.signum
-        exit_code = 128 + bi.signum
-        rep.log(f"收到信号 {bi.signum}：终止所有在跑 GCC，并归还全部已借令牌")
-        terminate_all()
-    except Exception as exc:  # noqa: BLE001 - 任何意外也要先还令牌再退出
+        if cancel_signum:
+            try:
+                cleanup(f"signal {cancel_signum}")
+            except Exception as exc:  # noqa: BLE001 - 清理异常不能掩盖取消语义
+                rep.log(f"取消清理异常：{exc!r}")
+            exit_code = 128 + cancel_signum
+
+    except Exception as exc:  # noqa: BLE001 - 任何意外也要先清理再退出
         rep.log(f"助手内部异常：{exc!r}；清理在跑 GCC 并归还令牌")
         exit_code = 1
-        terminate_all()
+        try:
+            cleanup("internal-error")
+        except Exception as exc2:  # noqa: BLE001
+            rep.log(f"内部错误清理异常：{exc2!r}")
     finally:
-        # 最终保险：只要还有没回收的子进程，回收并还令牌。
-        if running:
-            terminate_all()
-        for sig, old in old_handlers.items():
+        # 最终保险：只要还有子进程或未归还租约，再清理一次（cleanup 幂等：
+        # 已 released 的租约不会二次写回，running 为空时是空操作）。
+        if running or leases:
             try:
-                signal.signal(sig, old)
-            except (ValueError, OSError):
-                pass
+                cleanup("finalize")
+            except Exception as exc:  # noqa: BLE001 - 清理本身绝不向外抛
+                rep.log(f"最终清理异常：{exc!r}")
+        _restore_signals()
 
     abandoned = total - started
     if failed and exit_code == 0:
@@ -528,7 +862,14 @@ def compile_batch(
         "peak_concurrency": peak,
         "borrowed_tokens": borrowed,
         "returned_tokens": returned,
+        "used_tokens": used_tokens,
+        "unused_tokens": unused_tokens,
+        "terminated_tokens": terminated,
+        "outstanding_tokens": len(leases),
         "implicit_slots": 1,
+        "cancelled": bool(cancel_signum),
+        "cancel_signal": cancel_signum,
+        "cancel_signals": list(sig_state.signals),
         "exit_code": exit_code,
         "failure_messages": failure_messages[:5],
     }
@@ -536,7 +877,9 @@ def compile_batch(
     rep.log(
         "SUMMARY "
         f"total={total} ok={succeeded} failed={failed} abandoned={abandoned} "
-        f"peak_gcc={peak} borrowed={borrowed} returned={returned} rc={exit_code}"
+        f"peak_gcc={peak} borrowed={borrowed} returned={returned} "
+        f"used={used_tokens} unused={unused_tokens} "
+        f"cancelled={int(bool(cancel_signum))} rc={exit_code}"
     )
     if js is not None and borrowed != returned:
         rep.log(
@@ -569,19 +912,28 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    args = build_arg_parser().parse_args(argv)
-    js, warning = Jobserver.from_makeflags(explicit=args.jobserver_auth)
-    return compile_batch(
-        group=args.group,
-        sources=args.sources,
-        output_dir=args.output_dir,
-        cc=args.cc,
-        cflags=args.cflags,
-        event_log=args.event_log,
-        js=js,
-        jobserver_warning=warning,
-        max_parallel=args.max_parallel,
-    )
+    # 尽早接管 SIGINT/SIGTERM：从进程启动到开始编译之间也可能收到取消，
+    # 这时默认动作会立刻杀进程（虽尚无 GCC 要清理，但会丢失 summary 与
+    # 确定的 128+signum 退出码）。guard 在 compile_batch 内沿用。
+    guard = CancelGuard()
+    guard.install()
+    try:
+        args = build_arg_parser().parse_args(argv)
+        js, warning = Jobserver.from_makeflags(explicit=args.jobserver_auth)
+        return compile_batch(
+            group=args.group,
+            sources=args.sources,
+            output_dir=args.output_dir,
+            cc=args.cc,
+            cflags=args.cflags,
+            event_log=args.event_log,
+            js=js,
+            jobserver_warning=warning,
+            max_parallel=args.max_parallel,
+            guard=guard,
+        )
+    finally:
+        guard.restore()
 
 
 if __name__ == "__main__":

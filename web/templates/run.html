@@ -5,6 +5,8 @@
   <a class="btn" href="/">← 列表</a>
   <a class="btn" href="/runs/{{ run.id }}/log" target="_blank">查看原始构建日志 ↗</a>
   <span style="flex:1"></span>
+  <button class="btn" type="button" id="cancelBtn" style="display:none"
+          title="向运行中的 batchcc 发 SIGTERM，停止派发并回收所有 GCC">中断构建（SIGTERM）</button>
   <span class="muted mono" style="font-size:12.5px">{{ run.id }}</span>
 </div>
 
@@ -46,6 +48,12 @@ const INITIAL = {{ run|tojson }};
 let active = {{ 'true' if is_active else 'false' }};
 let timer = null;
 
+function syncCancelBtn(on){
+  const btn = document.getElementById('cancelBtn');
+  btn.style.display = on ? 'inline-block' : 'none';
+  btn.disabled = !on;
+}
+
 function el(html){ const t=document.createElement('template'); t.innerHTML=html.trim(); return t.content.firstElementChild; }
 
 function verdictBadge(m){
@@ -53,6 +61,9 @@ function verdictBadge(m){
   const map = {
     success: ['b-ok','构建成功，令牌账平'],
     injected_failure_ok: ['b-warn','已触发编译失败 · 令牌如数归还'],
+    cancelled_ok: ['b-run','已中断 · 停派发、回收 GCC、令牌如数归还'],
+    cancel_token_leak: ['b-bad','中断后令牌账不平（泄漏/多还）'],
+    cancel_leftover_gcc: ['b-bad','中断后仍有 GCC 存活'],
     cap_violation: ['b-bad','GCC 并发超过 -j（违约）'],
     token_error: ['b-bad','make 令牌核算错误（泄漏/多还）'],
     unexpected_failure: ['b-bad','非预期构建失败'],
@@ -167,6 +178,7 @@ async function poll(){
     const resp = await fetch(`/api/runs/${RUN_ID}`);
     const m = await resp.json();
     active = !!m.is_active;
+    syncCancelBtn(active);
     renderAll(m);
     await refreshLog();
     if (!active){ clearInterval(timer); }
@@ -175,7 +187,22 @@ async function poll(){
 
 renderAll(INITIAL);
 refreshLog();
+syncCancelBtn(active);
 if (active){ timer = setInterval(poll, 1000); }
 document.getElementById('refreshLog').addEventListener('click', refreshLog);
+
+document.getElementById('cancelBtn').addEventListener('click', async function(){
+  const btn = this;
+  if (!confirm('向运行中的批编译助手发送 SIGTERM？将停止派发新任务、终止并回收所有 GCC、归还全部令牌。')) return;
+  btn.disabled = true; btn.textContent = '中断中…';
+  try{
+    const resp = await fetch(`/runs/${RUN_ID}/cancel`, {method:'POST'});
+    const data = await resp.json();
+    if (!data.ok){ btn.textContent = '未找到运行中的 batchcc'; }
+  }catch(e){
+    btn.textContent = '中断请求失败';
+  }
+  setTimeout(function(){ btn.textContent = '中断构建（SIGTERM）'; }, 2500);
+});
 </script>
 {% endblock %}

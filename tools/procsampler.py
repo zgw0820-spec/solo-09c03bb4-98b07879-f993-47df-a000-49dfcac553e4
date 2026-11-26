@@ -127,7 +127,8 @@ def count_gcc_processes(
         cmdline = ""
         if details is not None:
             try:
-                raw = open(f"/proc/{pid_s}/cmdline", "rb").read()
+                with open(f"/proc/{pid_s}/cmdline", "rb") as fh:
+                    raw = fh.read()
                 cmdline = raw.replace(b"\0", b" ").decode("utf-8", "replace").strip()
             except OSError:
                 pass

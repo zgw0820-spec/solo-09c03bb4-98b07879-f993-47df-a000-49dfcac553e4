@@ -79,6 +79,12 @@
               <span class="badge b-ok">构建成功</span>
             {% elif r.verdict == 'injected_failure_ok' %}
               <span class="badge b-warn">如期失败 · 名额已还</span>
+            {% elif r.verdict == 'cancelled_ok' %}
+              <span class="badge b-run">已中断 · 令牌已还</span>
+            {% elif r.verdict == 'cancel_token_leak' %}
+              <span class="badge b-bad">中断后令牌账不平</span>
+            {% elif r.verdict == 'cancel_leftover_gcc' %}
+              <span class="badge b-bad">中断后仍有 GCC</span>
             {% elif r.verdict == 'cap_violation' %}
               <span class="badge b-bad">GCC 超过 -j!</span>
             {% elif r.verdict == 'token_error' %}

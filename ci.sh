@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
-# 采集插件 CI 自检：先跑令牌协议单元测试，再跑真实 make -j2/-j4 + 失败演练。
+# 采集插件 CI 自检：令牌协议单测 → Web 取消端到端 → 真实 make 演练（含取消）。
 set -euo pipefail
 cd "$(dirname "$0")"
 
-echo "== [1/2] batchcc token protocol unit tests =="
+echo "== [1/3] batchcc token protocol + cancellation unit tests =="
 python3 tests/test_batchcc.py
 
 echo
-echo "== [2/2] real GNU Make drill (-j2/-j4 x ok/fail) =="
+echo "== [2/3] web drill cancel end-to-end (Flask test client + real make) =="
+python3 tests/test_web_cancel.py
+
+echo
+echo "== [3/3] real GNU Make drill (-j2/-j4 x ok/fail + SIGTERM cancel) =="
 python3 tests/drill.py
