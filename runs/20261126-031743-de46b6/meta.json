@@ -1,0 +1,384 @@
+{
+  "id": "20261126-031743-de46b6",
+  "status": "done",
+  "jobs": 4,
+  "fail": true,
+  "started_ts": 1795663063.9542942,
+  "started_iso": "2026-11-26 03:17:43",
+  "exit_code": 2,
+  "duration_s": 2.32,
+  "peak_gcc": 4,
+  "peak_at_ms": 87,
+  "peak_detail": [
+    {
+      "pid": 3165,
+      "ppid": 3157,
+      "state": "S",
+      "exe": "/usr/bin/x86_64-linux-gnu-gcc-12",
+      "cmdline": "gcc -O0 -g -Wall -fPIC -I/workspace/sample/src -DDRILL_INJECT_FAILURE=1 -c /workspace/sample/src/normal/loader.c -o /workspace/sample/build/normal/loader.o"
+    },
+    {
+      "pid": 3167,
+      "ppid": 3163,
+      "state": "S",
+      "exe": "/usr/bin/x86_64-linux-gnu-gcc-12",
+      "cmdline": "gcc -O0 -g -Wall -fPIC -I/workspace/sample/src -DDRILL_INJECT_FAILURE=1 -c /workspace/sample/src/beta/mqtt_parser_01.c -o /workspace/sample/build/mqtt/mqtt_parser_01.o"
+    },
+    {
+      "pid": 3168,
+      "ppid": 3162,
+      "state": "S",
+      "exe": "/usr/bin/x86_64-linux-gnu-gcc-12",
+      "cmdline": "gcc -O0 -g -Wall -fPIC -I/workspace/sample/src -DDRILL_INJECT_FAILURE=1 -c /workspace/sample/src/alpha/modbus_channel_01.c -o /workspace/sample/build/modbus/modbus_channel_01.o"
+    },
+    {
+      "pid": 3169,
+      "ppid": 3162,
+      "state": "R",
+      "exe": "/usr/bin/x86_64-linux-gnu-gcc-12",
+      "cmdline": "gcc -O0 -g -Wall -fPIC -I/workspace/sample/src -DDRILL_INJECT_FAILURE=1 -c /workspace/sample/src/alpha/modbus_channel_02.c -o /workspace/sample/build/modbus/modbus_channel_02.o"
+    }
+  ],
+  "series": [
+    [
+      0,
+      0
+    ],
+    [
+      21,
+      1
+    ],
+    [
+      43,
+      1
+    ],
+    [
+      64,
+      1
+    ],
+    [
+      87,
+      4
+    ],
+    [
+      109,
+      4
+    ],
+    [
+      131,
+      4
+    ],
+    [
+      185,
+      4
+    ],
+    [
+      207,
+      4
+    ],
+    [
+      285,
+      4
+    ],
+    [
+      308,
+      4
+    ],
+    [
+      329,
+      4
+    ],
+    [
+      385,
+      4
+    ],
+    [
+      407,
+      4
+    ],
+    [
+      430,
+      4
+    ],
+    [
+      451,
+      4
+    ],
+    [
+      487,
+      4
+    ],
+    [
+      510,
+      4
+    ],
+    [
+      586,
+      4
+    ],
+    [
+      608,
+      4
+    ],
+    [
+      631,
+      4
+    ],
+    [
+      686,
+      4
+    ],
+    [
+      709,
+      4
+    ],
+    [
+      785,
+      4
+    ],
+    [
+      808,
+      4
+    ],
+    [
+      831,
+      4
+    ],
+    [
+      885,
+      4
+    ],
+    [
+      908,
+      4
+    ],
+    [
+      930,
+      4
+    ],
+    [
+      985,
+      4
+    ],
+    [
+      1007,
+      4
+    ],
+    [
+      1029,
+      4
+    ],
+    [
+      1085,
+      4
+    ],
+    [
+      1107,
+      4
+    ],
+    [
+      1129,
+      4
+    ],
+    [
+      1186,
+      4
+    ],
+    [
+      1207,
+      1
+    ],
+    [
+      1229,
+      1
+    ],
+    [
+      1249,
+      1
+    ],
+    [
+      1270,
+      1
+    ],
+    [
+      1291,
+      1
+    ],
+    [
+      1312,
+      1
+    ],
+    [
+      1333,
+      1
+    ],
+    [
+      1354,
+      1
+    ],
+    [
+      1375,
+      1
+    ],
+    [
+      1396,
+      1
+    ],
+    [
+      1418,
+      3
+    ],
+    [
+      1441,
+      4
+    ],
+    [
+      1462,
+      4
+    ],
+    [
+      1487,
+      4
+    ],
+    [
+      1509,
+      4
+    ],
+    [
+      1586,
+      4
+    ],
+    [
+      1609,
+      4
+    ],
+    [
+      1631,
+      4
+    ],
+    [
+      1652,
+      4
+    ],
+    [
+      1687,
+      4
+    ],
+    [
+      1710,
+      4
+    ],
+    [
+      1732,
+      4
+    ],
+    [
+      1787,
+      4
+    ],
+    [
+      1809,
+      4
+    ],
+    [
+      1885,
+      4
+    ],
+    [
+      1908,
+      4
+    ],
+    [
+      1931,
+      4
+    ],
+    [
+      1986,
+      4
+    ],
+    [
+      2008,
+      4
+    ],
+    [
+      2031,
+      4
+    ],
+    [
+      2086,
+      4
+    ],
+    [
+      2108,
+      4
+    ],
+    [
+      2131,
+      4
+    ],
+    [
+      2187,
+      4
+    ],
+    [
+      2209,
+      4
+    ],
+    [
+      2231,
+      3
+    ],
+    [
+      2286,
+      3
+    ],
+    [
+      2307,
+      0
+    ]
+  ],
+  "cap_violated": false,
+  "token_sanity_ok": true,
+  "token_errors": [],
+  "borrow_return_ok": true,
+  "failure_seen": true,
+  "so_exists": false,
+  "summaries": [
+    {
+      "ts": 1795663065.153538,
+      "type": "summary",
+      "group": "modbus",
+      "total": 6,
+      "started": 3,
+      "succeeded": 2,
+      "failed": 1,
+      "abandoned": 3,
+      "peak_concurrency": 2,
+      "borrowed_tokens": 1,
+      "returned_tokens": 1,
+      "implicit_slots": 1,
+      "exit_code": 1,
+      "failure_messages": [
+        "/workspace/sample/src/alpha/modbus_channel_03.c exited 1"
+      ]
+    },
+    {
+      "ts": 1795663066.263082,
+      "type": "summary",
+      "group": "mqtt",
+      "total": 6,
+      "started": 6,
+      "succeeded": 6,
+      "failed": 0,
+      "abandoned": 0,
+      "peak_concurrency": 4,
+      "borrowed_tokens": 3,
+      "returned_tokens": 3,
+      "implicit_slots": 1,
+      "exit_code": 0,
+      "failure_messages": []
+    }
+  ],
+  "verdict": "injected_failure_ok",
+  "finished_ts": 1795663066.277228
+}

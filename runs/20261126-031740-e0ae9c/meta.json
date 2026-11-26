@@ -1,0 +1,514 @@
+{
+  "id": "20261126-031740-e0ae9c",
+  "status": "done",
+  "jobs": 4,
+  "fail": false,
+  "started_ts": 1795663060.4085999,
+  "started_iso": "2026-11-26 03:17:40",
+  "exit_code": 0,
+  "duration_s": 3.28,
+  "peak_gcc": 4,
+  "peak_at_ms": 65,
+  "peak_detail": [
+    {
+      "pid": 3113,
+      "ppid": 3105,
+      "state": "S",
+      "exe": "/usr/bin/x86_64-linux-gnu-gcc-12",
+      "cmdline": "gcc -O0 -g -Wall -fPIC -I/workspace/sample/src -c /workspace/sample/src/normal/loader.c -o /workspace/sample/build/normal/loader.o"
+    },
+    {
+      "pid": 3115,
+      "ppid": 3110,
+      "state": "S",
+      "exe": "/usr/bin/x86_64-linux-gnu-gcc-12",
+      "cmdline": "gcc -O0 -g -Wall -fPIC -I/workspace/sample/src -c /workspace/sample/src/alpha/modbus_channel_01.c -o /workspace/sample/build/modbus/modbus_channel_01.o"
+    },
+    {
+      "pid": 3116,
+      "ppid": 3112,
+      "state": "S",
+      "exe": "/usr/bin/x86_64-linux-gnu-gcc-12",
+      "cmdline": "gcc -O0 -g -Wall -fPIC -I/workspace/sample/src -c /workspace/sample/src/beta/mqtt_parser_01.c -o /workspace/sample/build/mqtt/mqtt_parser_01.o"
+    },
+    {
+      "pid": 3117,
+      "ppid": 3110,
+      "state": "S",
+      "exe": "/usr/bin/x86_64-linux-gnu-gcc-12",
+      "cmdline": "gcc -O0 -g -Wall -fPIC -I/workspace/sample/src -c /workspace/sample/src/alpha/modbus_channel_02.c -o /workspace/sample/build/modbus/modbus_channel_02.o"
+    }
+  ],
+  "series": [
+    [
+      0,
+      0
+    ],
+    [
+      22,
+      1
+    ],
+    [
+      43,
+      1
+    ],
+    [
+      65,
+      4
+    ],
+    [
+      132,
+      4
+    ],
+    [
+      154,
+      4
+    ],
+    [
+      176,
+      4
+    ],
+    [
+      198,
+      4
+    ],
+    [
+      234,
+      4
+    ],
+    [
+      255,
+      4
+    ],
+    [
+      278,
+      4
+    ],
+    [
+      332,
+      4
+    ],
+    [
+      355,
+      4
+    ],
+    [
+      377,
+      4
+    ],
+    [
+      432,
+      4
+    ],
+    [
+      455,
+      4
+    ],
+    [
+      478,
+      4
+    ],
+    [
+      532,
+      4
+    ],
+    [
+      555,
+      4
+    ],
+    [
+      577,
+      4
+    ],
+    [
+      599,
+      4
+    ],
+    [
+      634,
+      4
+    ],
+    [
+      656,
+      4
+    ],
+    [
+      732,
+      4
+    ],
+    [
+      755,
+      4
+    ],
+    [
+      832,
+      4
+    ],
+    [
+      855,
+      4
+    ],
+    [
+      878,
+      4
+    ],
+    [
+      899,
+      3
+    ],
+    [
+      934,
+      4
+    ],
+    [
+      956,
+      4
+    ],
+    [
+      1032,
+      4
+    ],
+    [
+      1055,
+      3
+    ],
+    [
+      1077,
+      3
+    ],
+    [
+      1098,
+      3
+    ],
+    [
+      1133,
+      3
+    ],
+    [
+      1155,
+      3
+    ],
+    [
+      1178,
+      3
+    ],
+    [
+      1199,
+      3
+    ],
+    [
+      1233,
+      3
+    ],
+    [
+      1255,
+      3
+    ],
+    [
+      1277,
+      3
+    ],
+    [
+      1299,
+      3
+    ],
+    [
+      1333,
+      3
+    ],
+    [
+      1355,
+      3
+    ],
+    [
+      1378,
+      3
+    ],
+    [
+      1399,
+      3
+    ],
+    [
+      1433,
+      3
+    ],
+    [
+      1455,
+      3
+    ],
+    [
+      1478,
+      3
+    ],
+    [
+      1532,
+      3
+    ],
+    [
+      1553,
+      3
+    ],
+    [
+      1575,
+      3
+    ],
+    [
+      1597,
+      4
+    ],
+    [
+      1635,
+      3
+    ],
+    [
+      1658,
+      4
+    ],
+    [
+      1733,
+      4
+    ],
+    [
+      1755,
+      3
+    ],
+    [
+      1832,
+      4
+    ],
+    [
+      1855,
+      4
+    ],
+    [
+      1877,
+      4
+    ],
+    [
+      1932,
+      4
+    ],
+    [
+      1955,
+      4
+    ],
+    [
+      1977,
+      4
+    ],
+    [
+      1999,
+      4
+    ],
+    [
+      2034,
+      4
+    ],
+    [
+      2056,
+      4
+    ],
+    [
+      2132,
+      4
+    ],
+    [
+      2155,
+      4
+    ],
+    [
+      2177,
+      4
+    ],
+    [
+      2232,
+      4
+    ],
+    [
+      2254,
+      4
+    ],
+    [
+      2275,
+      4
+    ],
+    [
+      2297,
+      4
+    ],
+    [
+      2333,
+      4
+    ],
+    [
+      2356,
+      4
+    ],
+    [
+      2432,
+      4
+    ],
+    [
+      2455,
+      4
+    ],
+    [
+      2478,
+      4
+    ],
+    [
+      2533,
+      4
+    ],
+    [
+      2555,
+      3
+    ],
+    [
+      2576,
+      3
+    ],
+    [
+      2634,
+      4
+    ],
+    [
+      2657,
+      4
+    ],
+    [
+      2735,
+      4
+    ],
+    [
+      2759,
+      3
+    ],
+    [
+      2782,
+      3
+    ],
+    [
+      2835,
+      3
+    ],
+    [
+      2867,
+      3
+    ],
+    [
+      2889,
+      3
+    ],
+    [
+      2933,
+      2
+    ],
+    [
+      2954,
+      2
+    ],
+    [
+      2976,
+      2
+    ],
+    [
+      2998,
+      2
+    ],
+    [
+      3020,
+      2
+    ],
+    [
+      3042,
+      2
+    ],
+    [
+      3064,
+      2
+    ],
+    [
+      3086,
+      2
+    ],
+    [
+      3108,
+      2
+    ],
+    [
+      3132,
+      2
+    ],
+    [
+      3154,
+      2
+    ],
+    [
+      3175,
+      2
+    ],
+    [
+      3197,
+      2
+    ],
+    [
+      3219,
+      2
+    ],
+    [
+      3240,
+      1
+    ],
+    [
+      3261,
+      1
+    ],
+    [
+      3282,
+      0
+    ]
+  ],
+  "cap_violated": false,
+  "token_sanity_ok": true,
+  "token_errors": [],
+  "borrow_return_ok": true,
+  "failure_seen": false,
+  "so_exists": true,
+  "summaries": [
+    {
+      "ts": 1795663063.313068,
+      "type": "summary",
+      "group": "modbus",
+      "total": 6,
+      "started": 6,
+      "succeeded": 6,
+      "failed": 0,
+      "abandoned": 0,
+      "peak_concurrency": 2,
+      "borrowed_tokens": 3,
+      "returned_tokens": 3,
+      "implicit_slots": 1,
+      "exit_code": 0,
+      "failure_messages": []
+    },
+    {
+      "ts": 1795663063.637669,
+      "type": "summary",
+      "group": "mqtt",
+      "total": 6,
+      "started": 6,
+      "succeeded": 6,
+      "failed": 0,
+      "abandoned": 0,
+      "peak_concurrency": 3,
+      "borrowed_tokens": 3,
+      "returned_tokens": 3,
+      "implicit_slots": 1,
+      "exit_code": 0,
+      "failure_messages": []
+    }
+  ],
+  "verdict": "success",
+  "finished_ts": 1795663063.6937535
+}

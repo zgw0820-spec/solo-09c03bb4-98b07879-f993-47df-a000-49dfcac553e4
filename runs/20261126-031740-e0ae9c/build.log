@@ -1,0 +1,36 @@
+$ make -C /workspace/sample -j4 all
+make: Entering directory '/workspace/sample'
+python3 /workspace/tools/batchcc.py --group modbus --cc "gcc" --cflags "-O0 -g -Wall -fPIC -I/workspace/sample/src" --output-dir /workspace/sample/build/modbus -- /workspace/sample/src/alpha/modbus_channel_01.c /workspace/sample/src/alpha/modbus_channel_02.c /workspace/sample/src/alpha/modbus_channel_03.c /workspace/sample/src/alpha/modbus_channel_04.c /workspace/sample/src/alpha/modbus_channel_05.c /workspace/sample/src/alpha/modbus_channel_06.c
+python3 /workspace/tools/batchcc.py --group mqtt --cc "gcc" --cflags "-O0 -g -Wall -fPIC -I/workspace/sample/src" --output-dir /workspace/sample/build/mqtt -- /workspace/sample/src/beta/mqtt_parser_01.c /workspace/sample/src/beta/mqtt_parser_02.c /workspace/sample/src/beta/mqtt_parser_03.c /workspace/sample/src/beta/mqtt_parser_04.c /workspace/sample/src/beta/mqtt_parser_05.c /workspace/sample/src/beta/mqtt_parser_06.c
+gcc -O0 -g -Wall -fPIC -I/workspace/sample/src -c /workspace/sample/src/normal/loader.c -o /workspace/sample/build/normal/loader.o
+[batchcc:modbus] 已接入 GNU make 管道 jobserver (MAKEFLAGS r=3,w=4)；本批保留 1 个隐式名额，额外并发逐个从管道借令牌
+[batchcc:mqtt] 已接入 GNU make 管道 jobserver (MAKEFLAGS r=3,w=4)；本批保留 1 个隐式名额，额外并发逐个从管道借令牌
+[batchcc:modbus] START pid=3115 modbus_channel_01.c slot=implicit（make 已分配的隐式名额） running=1
+[batchcc:mqtt] START pid=3116 mqtt_parser_01.c slot=implicit（make 已分配的隐式名额） running=1
+[batchcc:modbus] START pid=3117 modbus_channel_02.c slot=token token='+'(hex 2b) running=2
+[batchcc:mqtt] FINISH pid=3116 mqtt_parser_01.c rc=0 833ms -> 释放隐式名额（不向管道写令牌）
+[batchcc:mqtt] START pid=3125 mqtt_parser_02.c slot=implicit（make 已分配的隐式名额） running=1
+[batchcc:modbus] FINISH pid=3117 modbus_channel_02.c rc=0 902ms -> 原样归还令牌 '+'
+[batchcc:modbus] START pid=3127 modbus_channel_03.c slot=token token='+'(hex 2b) running=2
+[batchcc:modbus] FINISH pid=3115 modbus_channel_01.c rc=0 908ms -> 释放隐式名额（不向管道写令牌）
+[batchcc:modbus] START pid=3129 modbus_channel_04.c slot=implicit（make 已分配的隐式名额） running=2
+[batchcc:mqtt] FINISH pid=3125 mqtt_parser_02.c rc=0 654ms -> 释放隐式名额（不向管道写令牌）
+[batchcc:mqtt] START pid=3133 mqtt_parser_03.c slot=implicit（make 已分配的隐式名额） running=1
+[batchcc:mqtt] START pid=3134 mqtt_parser_04.c slot=token token='+'(hex 2b) running=2
+[batchcc:modbus] FINISH pid=3127 modbus_channel_03.c rc=0 686ms -> 原样归还令牌 '+'
+[batchcc:modbus] START pid=3137 modbus_channel_05.c slot=token token='+'(hex 2b) running=2
+[batchcc:modbus] FINISH pid=3129 modbus_channel_04.c rc=0 799ms -> 释放隐式名额（不向管道写令牌）
+[batchcc:modbus] START pid=3140 modbus_channel_06.c slot=implicit（make 已分配的隐式名额） running=2
+[batchcc:modbus] FINISH pid=3137 modbus_channel_05.c rc=0 902ms -> 原样归还令牌 '+'
+[batchcc:mqtt] FINISH pid=3134 mqtt_parser_04.c rc=0 1000ms -> 原样归还令牌 '+'
+[batchcc:mqtt] START pid=3144 mqtt_parser_05.c slot=token token='+'(hex 2b) running=2
+[batchcc:mqtt] START pid=3145 mqtt_parser_06.c slot=token token='+'(hex 2b) running=3
+[batchcc:mqtt] FINISH pid=3133 mqtt_parser_03.c rc=0 1146ms -> 释放隐式名额（不向管道写令牌）
+[batchcc:modbus] FINISH pid=3140 modbus_channel_06.c rc=0 1147ms -> 释放隐式名额（不向管道写令牌）
+[batchcc:modbus] SUMMARY total=6 ok=6 failed=0 abandoned=0 peak_gcc=2 borrowed=3 returned=3 rc=0
+[batchcc:mqtt] FINISH pid=3144 mqtt_parser_05.c rc=0 635ms -> 原样归还令牌 '+'
+[batchcc:mqtt] FINISH pid=3145 mqtt_parser_06.c rc=0 635ms -> 原样归还令牌 '+'
+[batchcc:mqtt] SUMMARY total=6 ok=6 failed=0 abandoned=0 peak_gcc=3 borrowed=3 returned=3 rc=0
+gcc -shared -fPIC /workspace/sample/build/modbus/modbus_channel_01.o /workspace/sample/build/modbus/modbus_channel_02.o /workspace/sample/build/modbus/modbus_channel_03.o /workspace/sample/build/modbus/modbus_channel_04.o /workspace/sample/build/modbus/modbus_channel_05.o /workspace/sample/build/modbus/modbus_channel_06.o /workspace/sample/build/mqtt/mqtt_parser_01.o /workspace/sample/build/mqtt/mqtt_parser_02.o /workspace/sample/build/mqtt/mqtt_parser_03.o /workspace/sample/build/mqtt/mqtt_parser_04.o /workspace/sample/build/mqtt/mqtt_parser_05.o /workspace/sample/build/mqtt/mqtt_parser_06.o /workspace/sample/build/normal/loader.o -o /workspace/sample/build/collector-plugin.so
+==> linked /workspace/sample/build/collector-plugin.so
+make: Leaving directory '/workspace/sample'
